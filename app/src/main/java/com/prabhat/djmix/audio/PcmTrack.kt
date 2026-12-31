@@ -40,12 +40,42 @@ class PcmTrack(val sampleRate: Int, val pcm: ShortBuffer, val key: String = "") 
 
     companion object {
         const val PEAK_FRAMES = 1024
-        private const val HEADER = 8L // int sampleRate, int reserved (big-endian via RandomAccessFile)
+        const val HEADER = 8L // int sampleRate, int reserved (big-endian via RandomAccessFile)
 
-        /** Decodes [uri] once to cacheDir/<hash>.pcm, then memory-maps it. Blocking: call off the main thread. */
+        /**
+         * The decoded PCM of [key]. It lives in noBackupFilesDir, not cacheDir: the system and the phone makers'
+         * cleaners empty an app's cache when they like (the OnePlus dropped all 85 decoded tracks, 3.1 GB, in December
+         * 2026), and every load then decoded again, 9 to 45 s a track.
+         */
+        fun file(context: Context, key: String) = File(dir(context), "$key.pcm")
+
+        private fun dir(context: Context) = File(context.noBackupFilesDir, "pcm").apply { mkdirs() }
+
+        /**
+         * Once at process start, before anything decodes: adopts the PCM older builds left in cacheDir and deletes the
+         * temp files of a decode the process died in. Adopting is a rename; where the filesystem refuses one out of the
+         * cache's quota project the file is dropped, and that track decodes again on its next load.
+         */
+        fun sweep(context: Context) {
+            val (moved, dropped, temps) = sweep(context.cacheDir, dir(context))
+            if (moved + dropped + temps > 0) Log.i(TAG, "sweep: adopted $moved decoded tracks from the cache, dropped $dropped, removed $temps temp files")
+        }
+
+        internal fun sweep(cache: File, dir: File): Triple<Int, Int, Int> {
+            var moved = 0; var dropped = 0
+            cache.listFiles().orEmpty().filter { it.name.endsWith(".pcm") }.forEach {
+                if (it.renameTo(File(dir, it.name))) moved++ else { it.delete(); dropped++ }
+            }
+            val temps = listOf(cache, dir).flatMap { it.listFiles().orEmpty().toList() }.filter { ".pcm." in it.name }
+            temps.forEach { it.delete() }
+            return Triple(moved, dropped, temps.size)
+        }
+
+        /** Decodes [uri] once to [file], then memory-maps it. Blocking: call off the main thread. */
         fun load(context: Context, uri: Uri, key: String = uri.toString().hashCode().toUInt().toString()): PcmTrack {
-            // ponytail: cache never evicted; add LRU when cacheDir grows past a few GB
-            val file = File(context.cacheDir, "$key.pcm")
+            // ponytail: PCM goes only when its library entry does (Library.delete). A file opened through the picker
+            // has no entry, so its PCM stays; sweep keys without an entry when that adds up.
+            val file = file(context, key)
             if (file.length() <= HEADER) decode(context, uri, file)
             RandomAccessFile(file, "r").use { raf ->
                 val rate = raf.readInt()

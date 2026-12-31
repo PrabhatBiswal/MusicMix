@@ -55,4 +55,15 @@ class StitchTest {
         assertTrue(refused)
         dir.deleteRecursively()
     }
+
+    /** The start-up sweep: decoded tracks leave the cache folder, a killed decode's temp files go, the rest stays. */
+    @Test fun sweepAdoptsDecodedTracksAndDropsTempFiles() {
+        val cache = createTempDir(); val dir = createTempDir()
+        File(cache, "a.pcm").writeText("a"); File(cache, "b.pcm.123.tmp.s0").writeText("x"); File(cache, "other.json").writeText("j")
+        File(dir, "c.pcm").writeText("c"); File(dir, "c.pcm.9.tmp").writeText("x")
+        assertEquals(Triple(1, 0, 2), PcmTrack.sweep(cache, dir))
+        assertEquals(setOf("a.pcm", "c.pcm"), dir.list()!!.toSet())
+        assertEquals(setOf("other.json"), cache.list()!!.toSet())
+        cache.deleteRecursively(); dir.deleteRecursively()
+    }
 }

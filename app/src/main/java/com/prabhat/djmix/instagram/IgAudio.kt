@@ -1,28 +1,28 @@
 package com.prabhat.djmix.instagram
 
 import com.prabhat.djmix.youtube.YtAudio
-import okhttp3.OkHttpClient
 import org.json.JSONObject
 import java.io.IOException
-import java.util.concurrent.TimeUnit
 
 /**
  * Instagram audio on the phone: a reel / post / IGTV link shared to the app becomes a library track with the id
  * `ig_<shortcode>`. The video (H.264 + AAC, one file) comes from Instagram's own web API, `api/v1/media/<pk>/info/`,
- * the call the instagram.com player makes. Most posts sit behind a login wall, so the call carries the instagram.com
- * cookies that [InstagramLoginSheet] collects. Pure JVM like [YtAudio]; everything blocks, call off the main thread.
+ * the call the instagram.com player makes. It needs a login, so on the phone the call is made inside a WebView that
+ * holds the session ([InstagramLoginSheet.get]). Pure JVM like [YtAudio]: the transport is handed in.
  */
 object IgAudio {
     const val PREFIX = "ig_"
     internal const val UA = "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
     /** instagram.com's own web client id; the API refuses calls without it. */
-    private const val APP_ID = "936619743392459"
+    internal const val APP_ID = "936619743392459"
     private const val ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
     private val LINK = Regex("""instagram\.com/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)""")
-    private val client by lazy { OkHttpClient.Builder().readTimeout(30, TimeUnit.SECONDS).build() }
 
-    /** Instagram wants a session for this post: the UI opens the login page on the next shared link. */
-    class LoginRequired : IOException("Instagram login needed: share the link again")
+    /** What a GET brought back; [url] is where Instagram's redirects ended. */
+    class Reply(val code: Int, val url: String, val body: String)
+
+    /** Instagram wants a session for this post: RETRY on its row (or sharing the link again) opens the login page. [detail] is Instagram's own answer, for the log. */
+    class LoginRequired(detail: String) : IOException("IG login needed ($detail)")
 
     fun isId(vid: String) = vid.startsWith(PREFIX)
 
@@ -38,26 +38,19 @@ object IgAudio {
         n * 64 + i
     }
 
-    fun resolve(vid: String, cookie: String?): YtAudio.Info {
-        val b = okhttp3.Request.Builder().url("https://www.instagram.com/api/v1/media/${pk(vid.removePrefix(PREFIX))}/info/")
-            .header("User-Agent", UA).header("x-ig-app-id", APP_ID)
-        if (cookie != null) {
-            b.header("Cookie", cookie)
-            Regex("""csrftoken=([^;]+)""").find(cookie)?.let { b.header("x-csrftoken", it.groupValues[1]) }
-        }
-        val body = client.newCall(b.build()).execute().use { r ->
-            if (r.code == 401 || r.code == 403) throw LoginRequired()
-            if (!r.isSuccessful) throw IOException("HTTP ${r.code} from Instagram")
-            r.body?.string() ?: throw IOException("empty reply from Instagram")
-        }
-        if (!body.startsWith("{")) throw LoginRequired() // the login page's HTML after a redirect
-        return parse(vid, body)
+    /** [get] fetches a path of instagram.com with the user's session. */
+    fun resolve(vid: String, get: (path: String) -> Reply): YtAudio.Info {
+        val r = get("/api/v1/media/${pk(vid.removePrefix(PREFIX))}/info/")
+        if (r.code == 401 || r.code == 403) throw LoginRequired("HTTP ${r.code} ${r.body.take(160)}")
+        if (!r.body.startsWith("{")) throw LoginRequired("HTTP ${r.code}, a page at ${r.url}") // a session Instagram does not know is sent to the home page
+        if (r.code !in 200..299) throw IOException("HTTP ${r.code} from Instagram: ${r.body.take(160)}")
+        return parse(vid, r.body)
     }
 
     /** The largest video version (they all carry the same AAC track) and the best name the post offers. */
     internal fun parse(vid: String, json: String): YtAudio.Info {
         val root = JSONObject(json)
-        if (root.optString("message") == "login_required") throw LoginRequired()
+        if (root.optString("message") == "login_required") throw LoginRequired("login_required")
         val item = root.getJSONArray("items").getJSONObject(0)
         val slides = item.optJSONArray("carousel_media")?.let { a -> List(a.length(), a::getJSONObject) } ?: emptyList()
         val video = (listOf(item) + slides).firstOrNull { it.has("video_versions") } ?: throw IOException("no video in this post")

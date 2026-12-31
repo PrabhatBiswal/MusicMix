@@ -64,11 +64,14 @@ class Recorder(private val rate: Int, val file: File) {
                 .put("data".toByteArray()).putInt(dataBytes.toInt())
                 .array()
 
-        /** 16-bit stereo WAV -> AAC-LC .m4a at 192 kbps. Blocking; run on a background thread. */
-        fun encodeToM4a(wav: File, m4a: File, rate: Int) {
+        /**
+         * 16-bit stereo PCM after a [skip]-byte header (a WAV's 44, a PCM cache file's [PcmTrack.HEADER]) -> AAC-LC
+         * .m4a at [bitrate]. Blocking; run on a background thread.
+         */
+        fun encodeToM4a(wav: File, m4a: File, rate: Int, skip: Long = 44, bitrate: Int = 192_000) {
             val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, rate, 2).apply {
                 setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-                setInteger(MediaFormat.KEY_BIT_RATE, 192_000)
+                setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
                 setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 64 * 1024)
             }
             val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
@@ -78,7 +81,7 @@ class Recorder(private val rate: Int, val file: File) {
             var track = -1
             val info = MediaCodec.BufferInfo()
             RandomAccessFile(wav, "r").use { raf ->
-                raf.seek(44)
+                raf.seek(skip)
                 var inputDone = false
                 var fed = 0L
                 val tmp = ByteArray(64 * 1024)

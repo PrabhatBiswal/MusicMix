@@ -106,6 +106,9 @@ class LoadViewModel @Inject constructor(
     /** One-off messages for a toast (a failed cloud delete). */
     private val _messages = Channel<String>(Channel.BUFFERED)
     val messages: Flow<String> = _messages.receiveAsFlow()
+    /** One-off texts (title + public download link) for Android's share sheet. */
+    private val _links = Channel<String>(Channel.BUFFERED)
+    val links: Flow<String> = _links.receiveAsFlow()
 
     init {
         // The library on disk changes when a job starts, ends or fails, not on every progress tick: reload only then.
@@ -195,6 +198,13 @@ class LoadViewModel @Inject constructor(
     fun refresh() = cloud.refresh()
     fun deleteFromCloud(vid: String, fileName: String?) {
         viewModelScope.launch { runCatching { cloud.delete(vid, fileName) }.onFailure { _messages.send(it.message ?: "Could not delete from the cloud") } }
+    }
+
+    /** [local] is the track on this phone, null for a cloud-only one. */
+    fun shareLink(vid: String, title: String, local: Library.Entry?) {
+        viewModelScope.launch {
+            runCatching { cloud.shareLink(vid, title, local) { _messages.trySend("Making an .m4a copy for the link, one moment…") } }.onSuccess { _links.send("$title\n$it") }.onFailure { _messages.send(it.message ?: "Could not make a link") }
+        }
     }
 
     // ---- library ------------------------------------------------------------------------------------------

@@ -30,4 +30,12 @@ class IgAudioTest {
         assertThrows(IgAudio.LoginRequired::class.java) { IgAudio.parse("ig_a", """{"message":"login_required","status":"fail"}""") }
         assertThrows(IOException::class.java) { IgAudio.parse("ig_a", """{"items":[{"image_versions2":{}}]}""") }
     }
+
+    @Test fun resolveAsksForTheMediaInfoAndReadsARefusalAsLoginNeeded() {
+        var asked = ""
+        val ok = IgAudio.resolve("ig_B") { path -> asked = path; IgAudio.Reply(200, "", """{"items":[{"video_versions":[{"width":1,"height":1,"url":"u"}]}]}""") }
+        assertEquals("/api/v1/media/1/info/", asked); assertEquals("u", ok.url)
+        assertThrows(IgAudio.LoginRequired::class.java) { IgAudio.resolve("ig_B") { IgAudio.Reply(401, "", """{"require_login":true}""") } }
+        assertThrows(IgAudio.LoginRequired::class.java) { IgAudio.resolve("ig_B") { IgAudio.Reply(200, "https://www.instagram.com/", "<!DOCTYPE html>") } }
+    }
 }

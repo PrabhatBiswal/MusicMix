@@ -10,6 +10,8 @@ interface LoadHost {
     fun onFetch(vid: String, deck: String)
     fun onYouTube(deck: String)
     fun onFiles(deck: String)
+    /** Queue an Instagram pick, the login page first while there is no session. */
+    fun onInstagram(vid: String)
     /** BPM the deck plays at, 0 without a grid. */
     fun deckBpm(deck: String): Double
     /** Where a plain tap loads: the deck that is not playing. */

@@ -72,6 +72,16 @@ class Deck {
     private val feedShorts = ShortArray(FEED * 2)
     private val feedShorts2 = ShortArray(FEED * 2)
     private val feedFloats = FloatArray(FEED * 2)
+    // The read window: frames [winAt, winAt + winLen) of what the deck plays, as the floats the interpolation reads
+    // (the track, or its stems mixed at winGv / winGi). The rest says what it was filled from.
+    private val win = FloatArray(FEED * 2)
+    private var winAt = 0
+    private var winLen = 0
+    private var winTrack: PcmTrack? = null
+    private var winVoc: PcmTrack? = null
+    private var winInst: PcmTrack? = null
+    private var winGv = 1f
+    private var winGi = 1f
 
     fun load(t: PcmTrack) {
         playing = false; track = t; pos = 0.0; cuePos = 0.0; seekReq = 0.0
@@ -181,7 +191,10 @@ class Deck {
         if (wasSlipping && !slipNow && slip) { pos = ghost.coerceIn(0.0, last); sonic = null }
         wasSlipping = slipNow
         slipping = slipNow
-        if (!playing && !scr) { ghost = pos; sonic = null; return }
+        // A stopped deck has a stopped platter. The release ramp belongs to a deck that plays on; left pending here it
+        // started the next PLAY from the last scratch speed, and after a backward flick at the start of a track that
+        // ran the head off the front and stopped the deck on every press, for every track loaded afterwards too.
+        if (!playing && !scr) { ghost = pos; sonic = null; curRate = 0.0; smoothLeft = 0; return }
 
         val base = t.sampleRate.toDouble() / outRate
         val nf = nudgeFresh
@@ -204,19 +217,26 @@ class Deck {
         if (!slipNow) ghost = pos
     }
 
-    /** Linear-interpolated read at [target] frames per output frame (ramped after jog transitions). */
+    /**
+     * Reads at [target] frames per output frame (ramped after jog transitions) with a 4-point Catmull-Rom: exact on
+     * linear ramps, far less aliasing than linear at non-unity rates. The samples come from [win], which [fill] loads
+     * [FEED] frames at a time. Fetching each one from the mapped file through a lambda cost a buffer call and a boxed
+     * Float per sample: two thirds of the audio thread, and garbage for the collector while a deck played.
+     */
     private fun renderVarispeed(
         out: FloatArray, frames: Int, t: PcmTrack, target: Double, scr: Boolean,
         looping: Boolean, lIn: Double, lOut: Double, last: Double,
     ): Double {
-        val pcm = t.pcm
         val v = vocTrack; val ins = instTrack
         val gv = vocGain; val gi = instGain
-        val stems = v != null && ins != null && (gv != 1f || gi != 1f)
-        val lastS = if (stems) minOf(v!!.frames, ins!!.frames) - 1 else 0
-        val vp = v?.pcm; val ip = ins?.pcm
-        val read: (Int, Int) -> Float = if (stems) { i, ch -> val k = (if (i > lastS) lastS else i) * 2 + ch; vp!![k] * gv + ip!![k] * gi }
-        else { i, ch -> pcm[i * 2 + ch].toFloat() }
+        val stems = v != null && ins != null && (gv != 1f || gi != 1f) && v.frames > 0 && ins.frames > 0
+        // The last frame there is to read: a stem may be shorter than the track, and then its last frame is held.
+        val lim = (if (stems) minOf(t.frames, v!!.frames, ins!!.frames) else t.frames) - 1
+        val sv = if (stems) v else null; val si = if (stems) ins else null
+        if (winTrack !== t || winVoc !== sv || winInst !== si || (stems && (winGv != gv || winGi != gi))) {
+            winTrack = t; winVoc = sv; winInst = si; winGv = gv; winGi = gi; winLen = 0 // filled from something else
+        }
+        val w = win
         var p = pos
         for (f in 0 until frames) {
             // One-pole rate ramp: always while scratching (zipper-free), and for SMOOTH_FRAMES after a jog transition.
@@ -228,14 +248,18 @@ class Deck {
             if (p < 0.0 || p >= last) { if (!scr) playing = false; p = p.coerceIn(0.0, last); break }
             val i = p.toInt()
             val fr = (p - i).toFloat()
-            // 4-point Catmull-Rom: exact on linear ramps, far less aliasing than linear at non-unity rates.
-            val i0 = if (i > 0) i - 1 else 0
-            val i3 = if (i + 2 < t.frames) i + 2 else t.frames - 1
+            // The four taps i-1 .. i+2, each held inside 0 .. lim.
+            val a1 = if (i < lim) i else lim
+            val a0 = if (i <= 0) 0 else if (i - 1 < lim) i - 1 else lim
+            val a2 = if (i + 1 < lim) i + 1 else lim
+            val a3 = if (i + 2 < lim) i + 2 else lim
+            // Forwards the window starts at the first tap, backwards it ends at the last.
+            if (a0 < winAt || a3 >= winAt + winLen) fill(t, sv, si, gv, gi, lim, if (rate >= 0) a0 else if (a3 >= FEED) a3 - FEED + 1 else 0)
+            val k0 = (a0 - winAt) * 2; val k1 = (a1 - winAt) * 2; val k2 = (a2 - winAt) * 2; val k3 = (a3 - winAt) * 2
             for (ch in 0..1) {
-                val y0 = read(i0, ch); val y1 = read(i, ch)
-                val y2 = read(i + 1, ch); val y3 = read(i3, ch)
-                val v = if (fr == 0f) y1 else y1 + 0.5f * fr * (y2 - y0 + fr * (2 * y0 - 5 * y1 + 4 * y2 - y3 + fr * (3 * (y1 - y2) + y3 - y0)))
-                out[f * 2 + ch] = v / 32768f
+                val y0 = w[k0 + ch]; val y1 = w[k1 + ch]; val y2 = w[k2 + ch]; val y3 = w[k3 + ch]
+                val s = if (fr == 0f) y1 else y1 + 0.5f * fr * (y2 - y0 + fr * (2 * y0 - 5 * y1 + 4 * y2 - y3 + fr * (3 * (y1 - y2) + y3 - y0)))
+                out[f * 2 + ch] = s / 32768f
             }
             p += rate
         }
@@ -245,6 +269,20 @@ class Deck {
             else if (curRate < 0 && p < lIn) p += lOut - lIn
         }
         return p
+    }
+
+    /** Loads [win] with up to [FEED] frames from [at], none past [lim]: one bulk read per source, then the stem mix. */
+    private fun fill(t: PcmTrack, v: PcmTrack?, ins: PcmTrack?, gv: Float, gi: Float, lim: Int, at: Int) {
+        val n = minOf(FEED, lim + 1 - at) * 2
+        if (v != null && ins != null) {
+            v.pcm.duplicate().apply { position(at * 2) }.get(feedShorts, 0, n)
+            ins.pcm.duplicate().apply { position(at * 2) }.get(feedShorts2, 0, n)
+            for (k in 0 until n) win[k] = feedShorts[k] * gv + feedShorts2[k] * gi
+        } else {
+            t.pcm.duplicate().apply { position(at * 2) }.get(feedShorts, 0, n)
+            for (k in 0 until n) win[k] = feedShorts[k].toFloat()
+        }
+        winAt = at; winLen = n / 2
     }
 
     /**

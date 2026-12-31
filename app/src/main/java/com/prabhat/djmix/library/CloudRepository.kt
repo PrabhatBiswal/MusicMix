@@ -7,6 +7,8 @@ import com.google.firebase.storage.FirebaseStorage
 import com.google.firebase.storage.StorageException
 import com.google.firebase.storage.StorageReference
 import com.google.firebase.storage.StorageMetadata
+import com.prabhat.djmix.audio.PcmTrack
+import com.prabhat.djmix.audio.Recorder
 import com.prabhat.djmix.auth.AuthRepository
 import com.prabhat.djmix.instagram.IgAudio
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -22,10 +24,13 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.net.URLEncoder
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -68,6 +73,7 @@ class CloudRepository @Inject constructor(
     private val _invited = MutableStateFlow(true)
     /** False once the rules refused this account: signed in, but not on the invite list. */
     val invited: StateFlow<Boolean> = _invited.asStateFlow()
+    private val shareLock = Mutex() // one share copy is made at a time
     private val _uploading = MutableStateFlow(0)
     /** Tracks left in a running UPLOAD ALL. */
     val uploading: StateFlow<Int> = _uploading.asStateFlow()
@@ -173,6 +179,50 @@ class CloudRepository @Inject constructor(
     }
 
     /**
+     * A download link for a track's audio that works for anyone, with no app and no sign-in: Firebase's download token
+     * lets its holder skip the rules. The link lives until the file is deleted or its token is revoked in the Firebase
+     * console.
+     *
+     * Opus in .webm (most YouTube songs) is something few video editors import, and an Instagram reel's .mp4 carries
+     * its video too, so anything but a stored .m4a is shared as an audio-only AAC copy, tracks/<vid>.share.m4a: made
+     * from the decoded PCM the first time ([onMaking] says so, it takes a while), kept in the cloud after that, and
+     * saved by a browser as "<title>.m4a". [local] is the track on this phone; a cloud-only one (null) has a link only
+     * once some phone made the copy.
+     */
+    suspend fun shareLink(vid: String, title: String, local: Library.Entry?, onMaking: () -> Unit): String {
+        check(auth.uid != null) { "Sign in with Google to use the cloud" }
+        val name = local?.file?.name ?: JSONObject(String(tracksDir.child("$vid.json").getBytes(64 * 1024).await())).getString("file")
+        // ponytail: a reel's AAC is encoded a second time here; copy its audio track out with MediaExtractor +
+        // MediaMuxer if that generation ever shows.
+        if (name.endsWith(".m4a")) return tracksDir.child(name).downloadUrl.await().toString()
+        val copy = tracksDir.child("$vid.share.m4a")
+        // In the repository's scope: a copy half made is finished even when the Load screen closes meanwhile.
+        return scope.async {
+            shareLock.withLock {
+                runCatching { copy.downloadUrl.await() }.getOrNull() ?: run {
+                    checkNotNull(local) { "COPY HERE first: the audio for the link is made on a phone that has the song" }
+                    makeShareCopy(copy, title, local, onMaking)
+                    copy.downloadUrl.await()
+                }
+            }.toString()
+        }.await()
+    }
+
+    private suspend fun makeShareCopy(copy: StorageReference, title: String, local: Library.Entry, onMaking: () -> Unit) {
+        val uid = checkNotNull(auth.uid) { "Sign in with Google to use the cloud" }
+        onMaking()
+        val pcm = PcmTrack.load(app, Uri.fromFile(local.file), local.vid) // decodes first when the PCM cache is gone
+        val tmp = File(app.cacheDir, copy.name)
+        try {
+            Recorder.encodeToM4a(PcmTrack.file(app, local.vid), tmp, pcm.sampleRate, PcmTrack.HEADER, 256_000)
+            val meta = StorageMetadata.Builder().setCustomMetadata("owner", uid).setContentType("audio/mp4").setContentDisposition(disposition(title)).build()
+            copy.putFile(Uri.fromFile(tmp), meta).await()
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    /**
      * Removes a track from the cloud: the index entry first (so it leaves every listing), then audio (by [fileName],
      * else every known extension), stems and any wanted note. Throws when the rules refuse: only the uploader or the
      * admin may delete.
@@ -189,6 +239,7 @@ class CloudRepository @Inject constructor(
             }
         }
         runCatching { root.child("wanted/$vid.json").delete().await() }
+        runCatching { tracksDir.child("$vid.share.m4a").delete().await() } // best effort: it belongs to whoever shared the track
         _tracks.update { it?.filter { t -> t.vid != vid } }
         _tracks.value?.let { writeCache(it) }
     }
@@ -255,6 +306,12 @@ class CloudRepository @Inject constructor(
             val kept = vids.mapNotNull { vid -> known[vid]?.let { vid to it } }
             val missing = vids.filter { it !in known }
             return kept to missing
+        }
+
+        /** Content-Disposition of a share copy: a browser saves it as "<title>.m4a" (RFC 5987, so any script survives). */
+        fun disposition(title: String): String {
+            val name = title.replace(Regex("""[\\/:*?"<>|\p{Cntrl}]"""), " ").replace(Regex("\\s+"), " ").trim().take(80).trim().ifEmpty { "track" }
+            return "attachment; filename*=UTF-8''" + URLEncoder.encode("$name.m4a", "UTF-8").replace("+", "%20")
         }
     }
 }

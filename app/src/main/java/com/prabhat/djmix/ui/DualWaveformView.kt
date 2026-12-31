@@ -41,6 +41,23 @@ class DualWaveformView @JvmOverloads constructor(context: Context, attrs: Attrib
     private val path = Path()
     private var lines = FloatArray(0)
 
+    private var shown = 0L
+
+    /** Called on every UI tick: redraws only when something a lane draws from has changed, so two idle decks cost nothing. */
+    fun refresh() {
+        val now = state(deckA) * 31 + state(deckB)
+        if (now != shown) { shown = now; invalidate() }
+    }
+
+    /** Everything a lane and its overview draw from, folded into one number. */
+    private fun state(dk: Deck?): Long {
+        if (dk == null) return 0
+        var h = System.identityHashCode(dk.track).toLong()
+        for (v in doubleArrayOf(dk.pos, dk.bpm, dk.firstBeat, dk.loopIn, dk.loopOut, dk.ghost)) h = h * 31 + v.toRawBits()
+        for (c in dk.hotCues) h = h * 31 + c.toRawBits()
+        return h * 4 + (if (dk.loopOn) 2 else 0) + (if (dk.slipping) 1 else 0)
+    }
+
     private val ovH get() = 6 * d
     private val gap get() = 2 * d
     private val laneH get() = (height - 2 * ovH - 3 * gap) / 2

@@ -17,14 +17,14 @@ import kotlin.math.sin
 class KnobView @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) : View(context, attrs) {
     /** 0..1; 0.5 is the centre of a bipolar knob. */
     var value = 0.5f
-        set(v) { field = v.coerceIn(0f, 1f); invalidate() }
+        set(v) { val x = v.coerceIn(0f, 1f); if (x != field) { field = x; invalidate() } }
     var default = 0.5f
     /** Bipolar knobs fill from the top; unipolar from the start of travel. */
     var bipolar = true
     var accent = context.getColor(R.color.deck_a)
         set(v) { field = v; invalidate() }
     var killed = false
-        set(v) { field = v; invalidate() }
+        set(v) { if (v != field) { field = v; invalidate() } }
     var onChange: ((Float) -> Unit)? = null
     var onLongPress: (() -> Unit)? = null
     var label = ""

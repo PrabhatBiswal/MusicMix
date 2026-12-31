@@ -13,4 +13,12 @@ class CloudMergeTest {
         assertEquals(listOf("a" to "Alpha"), kept) // b has no index any more, stems and audio are not entries
         assertEquals(listOf("c"), missing)
     }
+
+    @Test
+    fun shareCopyIsNotAnEntryAndIsSavedUnderItsTitle() {
+        assertEquals(emptyList<String>(), CloudRepository.merge(emptyMap(), listOf("a.share.m4a")).second)
+        assertEquals("attachment; filename*=UTF-8''%27Gallan%27%20Full%20Song%20T-Series.m4a", CloudRepository.disposition("'Gallan' Full/Song | T-Series"))
+        assertEquals("attachment; filename*=UTF-8''%E0%A4%97%E0%A4%BE%E0%A4%A8%E0%A4%BE.m4a", CloudRepository.disposition("गाना"))
+        assertEquals("attachment; filename*=UTF-8''track.m4a", CloudRepository.disposition(" ?? "))
+    }
 }

@@ -126,6 +126,12 @@ class MainActivity : AppCompatActivity(), LoadHost {
         onFilePicked = cb; picker.launch(arrayOf("audio/*"))
     }
 
+    /**
+     * The 50 ms tick writes every label again. setText lays the view out and redraws it even for the same text, so a
+     * view is touched only when what it shows changes; the meters, knobs, faders and waveforms guard themselves.
+     */
+    private fun TextView.show(s: String) { if (!text.contentEquals(s)) text = s }
+
     /** One tap-opened dialog at a time: a newer one replaces the one still up (a menu's action may open the next). */
     private fun showOnce(d: Dialog) { menu?.takeIf { it.isShowing }?.dismiss(); menu = d; d.show() }
 
@@ -213,7 +219,7 @@ class MainActivity : AppCompatActivity(), LoadHost {
     private val tick = object : Runnable {
         override fun run() {
             panels.forEach { it.refresh() }
-            waves.invalidate()
+            waves.refresh()
             masterLevel = maxOf(mixer.masterPeak, masterLevel * METER_DECAY)
             masterL.level = masterLevel; masterR.level = masterLevel
             if (mixer.cueMode == Mixer.CueMode.DUAL && mixer.dualOk == false) {
@@ -224,11 +230,11 @@ class MainActivity : AppCompatActivity(), LoadHost {
             levelB = maxOf(mixer.stripB.peak, levelB * METER_DECAY); meterB.level = levelB
             val ratio = loopRatio()
             for (i in 0 until Mixer.SAMPLE_SLOTS) if (sampleLoop[i] && mixer.samples[i].playing) mixer.samples[i].tempo = ratio
-            mixer.recorder?.let { recBtn.text = "● " + clock((System.currentTimeMillis() - it.startedAt).toDouble()) }
+            mixer.recorder?.let { recBtn.show("● " + clock((System.currentTimeMillis() - it.startedAt).toDouble())) }
             if (mash.isNotEmpty()) syncControls()
             val q = mashStatus() ?: prep.summary()
             queueText.visibility = if (q == null) View.GONE else View.VISIBLE
-            if (q != null) queueText.text = q
+            if (q != null) queueText.show(q)
             handler.postDelayed(this, 50)
         }
     }
@@ -345,6 +351,7 @@ class MainActivity : AppCompatActivity(), LoadHost {
         }
     }
     override fun onYouTube(deck: String) = addFromYouTube(panel(deck))
+    override fun onInstagram(vid: String) = addFromInstagram(vid)
     override fun onFiles(deck: String) = pickFile { uri -> loadInto(panel(deck), uri, null, displayName(uri)) }
     override fun deckBpm(deck: String) = panel(deck).deck.let { if (it.bpm > 0) it.bpm * it.tempo else 0.0 }
     override fun idleDeck() = if (!mixer.a.playing) "A" else "B"
@@ -376,7 +383,7 @@ class MainActivity : AppCompatActivity(), LoadHost {
         Thread {
             val result = runCatching {
                 val t0 = android.os.SystemClock.elapsedRealtime()
-                val cached = key != null && File(cacheDir, "$key.pcm").length() > 8
+                val cached = key != null && PcmTrack.file(this, key).length() > 8
                 val t = if (key == null) PcmTrack.load(this, uri) else PcmTrack.load(this, uri, key)
                 val t1 = android.os.SystemClock.elapsedRealtime()
                 val saved = TrackMeta.load(this, t.key)
@@ -798,7 +805,7 @@ class MainActivity : AppCompatActivity(), LoadHost {
         private fun showTempo() {
             val percent = (deck.tempo - 1) * 100
             tempo.value = (0.5 + (deck.tempo - 1) / (2 * Deck.MAX_SYNC)).toFloat()
-            tempoText.text = String.format("%+.1f%%", percent)
+            tempoText.show(String.format("%+.1f%%", percent))
             tempoText.setTextColor(if (abs(percent) > 0.05) accent else colMuted)
         }
 
@@ -806,10 +813,10 @@ class MainActivity : AppCompatActivity(), LoadHost {
             val t = deck.track
             if (t != null) {
                 val ms = deck.position * t.durationMs
-                timeText.text = clock(ms) + "\n-" + clock(t.durationMs - ms)
-                bpmText.text = if (deck.bpm > 0) String.format("%.1f", deck.bpm * deck.tempo) else "--.-"
+                timeText.show(clock(ms) + "\n-" + clock(t.durationMs - ms))
+                bpmText.show(if (deck.bpm > 0) String.format("%.1f", deck.bpm * deck.tempo) else "--.-")
             }
-            play.text = if (deck.playing) "PAUSE" else "PLAY"
+            play.show(if (deck.playing) "PAUSE" else "PLAY")
             play.strokeColor = ColorStateList.valueOf(if (deck.playing) accent else colBorder)
             play.backgroundTintList = ColorStateList.valueOf(if (deck.playing) accent else colControl)
             play.setTextColor(if (deck.playing) colGround else colText)
@@ -823,11 +830,11 @@ class MainActivity : AppCompatActivity(), LoadHost {
                     PadMode.HOTCUE -> {
                         val c = deck.hotCues[i]
                         val set = c >= 0 && t != null
-                        p.text = if (set) "${i + 1}\n" + clock(c / t!!.sampleRate * 1000) else "${i + 1}"
+                        p.show(if (set) "${i + 1}\n" + clock(c / t!!.sampleRate * 1000) else "${i + 1}")
                         p.lit(set, accent, tint)
                     }
                     PadMode.LOOP -> {
-                        p.text = LOOP_LABELS[i]
+                        p.show(LOOP_LABELS[i])
                         val on = when (i) {
                             in 0..5 -> deck.loopOn && fpb > 0 && abs((deck.loopOut - deck.loopIn) / fpb - LOOP_BEATS[i]) < 0.01
                             6 -> loopInPending
@@ -835,14 +842,14 @@ class MainActivity : AppCompatActivity(), LoadHost {
                         }
                         p.lit(on, colLoop, tintLoop, dimOff = false)
                     }
-                    PadMode.JUMP -> { p.text = JUMP_LABELS[i]; p.lit(false, accent, tint, dimOff = false) }
+                    PadMode.JUMP -> { p.show(JUMP_LABELS[i]); p.lit(false, accent, tint, dimOff = false) }
                     PadMode.SAMPLER -> {
                         val s = mixer.samples[i]
-                        p.text = sampleNames[i].ifEmpty { "S${i + 1}" }.take(9) + if (sampleLoop[i]) "\nLOOP" else ""
+                        p.show(sampleNames[i].ifEmpty { "S${i + 1}" }.take(9) + if (sampleLoop[i]) "\nLOOP" else "")
                         p.lit(s.playing, if (sampleLoop[i]) colLoop else accent, if (sampleLoop[i]) tintLoop else tint, dimOff = s.track == null)
                     }
                     PadMode.FX -> if (i < 4) {
-                        p.text = FX_LABELS[i]
+                        p.show(FX_LABELS[i])
                         val on = when (i) { 0 -> fx.type == Fx.Type.ECHO; 1 -> fx.type == Fx.Type.ROLL; 2 -> fx.type == Fx.Type.FLANGER; else -> cfx }
                         p.lit(on, accent, tint, dimOff = false)
                     }

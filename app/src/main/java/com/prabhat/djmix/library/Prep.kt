@@ -148,9 +148,9 @@ class Prep @Inject constructor(
         }
     }
 
-    /** Instagram wants the WebView's cookies; a session it refuses is dropped, so the next shared link opens the login page. */
+    /** Instagram wants the WebView's session; one it refuses is dropped, so the next shared link opens the login page. */
     private fun resolveInstagram(vid: String): YtAudio.Info =
-        try { IgAudio.resolve(vid, InstagramLoginSheet.cookie()) } catch (e: IgAudio.LoginRequired) { InstagramLoginSheet.forget(); throw e }
+        try { IgAudio.resolve(vid) { InstagramLoginSheet.get(app, it) } } catch (e: IgAudio.LoginRequired) { InstagramLoginSheet.forget(); throw e }
 
     /** The PCM cache, the beat grid and the loudness gain: everything a load would otherwise do on the spot. */
     private fun decodeAndAnalyse(j: Job, entry: Library.Entry) {
@@ -170,7 +170,7 @@ class Prep @Inject constructor(
         set(j.vid) { it.copy(stage = Stage.DECODING) }
         val t = PcmTrack.load(app, Uri.fromFile(entry.file), j.vid) // makes sure the PCM cache exists
         set(j.vid) { it.copy(stage = Stage.SEPARATING) }
-        val s = Stems.separate(key, File(app.cacheDir, "${j.vid}.pcm"), t.sampleRate, j.vid, Library.dir(app)) { p -> set(j.vid) { it.copy(progress = p) } }
+        val s = Stems.separate(key, PcmTrack.file(app, j.vid), t.sampleRate, j.vid, Library.dir(app)) { p -> set(j.vid) { it.copy(progress = p) } }
         set(j.vid) { it.copy(stage = Stage.DECODING) }
         PcmTrack.load(app, Uri.fromFile(s.vocals), "${j.vid}.vox")
         PcmTrack.load(app, Uri.fromFile(s.inst), "${j.vid}.inst")
@@ -191,6 +191,6 @@ class Prep @Inject constructor(
         private const val TAG = "Prep"
 
         /** Ready to load without a wait: decoded cache and analysis both present. */
-        fun prepared(ctx: Context, vid: String): Boolean = File(ctx.cacheDir, "$vid.pcm").length() > 8 && TrackMeta.exists(ctx, vid)
+        fun prepared(ctx: Context, vid: String): Boolean = PcmTrack.file(ctx, vid).length() > 8 && TrackMeta.exists(ctx, vid)
     }
 }

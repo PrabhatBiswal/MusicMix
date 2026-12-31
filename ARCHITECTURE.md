@@ -5,7 +5,7 @@ timing-sensitive and custom-drawn, so it stays as it is. Everything **around** i
 follows the modern pattern: **Repository → ViewModel → Compose screen**, wired together by **Hilt**.
 
 ```
-                 Firebase Auth        Firebase Storage           phone files (library/, meta/, cache/)
+                 Firebase Auth        Firebase Storage           phone files (library/, meta/, pcm/)
                       │                      │                              │
    data layer   AuthRepository ──► CloudRepository ◄── Prep (background queue) ── Library / TrackMeta (objects)
                  (who is in)        (shared cloud)      (download, decode,          (plain file helpers,

@@ -77,6 +77,27 @@ class JogKeylockSlipTest {
         assertEquals(held, d.pos, 1.0)
     }
 
+    /**
+     * A stopped deck scratched backwards into the start of its track and let go while still moving: what froze deck B
+     * on the OnePlus on 2026-12-25. PLAY must start it, and a track loaded afterwards must play too.
+     */
+    @Test fun backwardFlickIntoTheStartLeavesTheDeckPlayable() {
+        val d = Deck().apply { load(sine(440.0, 10)) }
+        d.jump(1.0 * rate); render(d, 0)
+        d.scratchStart()
+        render(d, rate) { d.scratch(-6.0) }                        // reaches frame 0 well inside the second
+        assertEquals(0.0, d.pos, 0.0)
+        d.scratchEnd()
+        render(d, 512)                                             // the deck sits stopped for a block
+        d.togglePlay()
+        render(d, rate)
+        assertTrue(d.playing)
+        assertEquals(1.0 * rate, d.pos, 1.0)
+        d.load(sine(440.0, 10)); d.togglePlay()
+        render(d, rate)
+        assertTrue(d.playing)
+    }
+
     @Test fun slipLoopReleasesToTheTruePosition() {
         val d = Deck().apply { load(sine(440.0, 10)); bpm = 120.0; firstBeat = 0.0; playing = true; slip = true }
         d.beatLoop(1.0)                                            // 0 .. 24000

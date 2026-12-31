@@ -12,7 +12,7 @@ import com.prabhat.djmix.R
 /** Vertical fader: 0 at the bottom, 1 at the top. [detent] draws a centre mark (tempo). */
 class VFaderView @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) : View(context, attrs) {
     var value = 1f
-        set(v) { field = v.coerceIn(0f, 1f); invalidate() }
+        set(v) { val x = v.coerceIn(0f, 1f); if (x != field) { field = x; invalidate() } }
     var detent = false
     var thumbColor = context.getColor(R.color.text)
         set(v) { field = v; invalidate() }

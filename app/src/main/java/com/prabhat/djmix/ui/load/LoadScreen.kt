@@ -1,5 +1,6 @@
 package com.prabhat.djmix.ui.load
 
+import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -113,6 +114,9 @@ fun LoadScreen(host: LoadHost, deck: String, close: () -> Unit, vm: LoadViewMode
         vm.setDeckABpm(host.deckBpm("A"))
         vm.messages.collect { Toast.makeText(ctx, it, Toast.LENGTH_LONG).show() }
     }
+    LaunchedEffect(Unit) {
+        vm.links.collect { ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, it), null)) }
+    }
 
     // A track can leave the list while its sheet is up (deleted, or busy preparing): then the sheet just is not drawn.
     val locals = s.tracks + s.cloudList.mapNotNull { it.local }
@@ -134,7 +138,7 @@ fun LoadScreen(host: LoadHost, deck: String, close: () -> Unit, vm: LoadViewMode
                     val listState = rememberSaveable(s.filters, saver = LazyListState.Saver) { LazyListState() }
                     LazyColumn(Modifier.weight(1f).padding(top = 4.dp), state = listState) {
                         if (s.filters.tab == Tab.LIBRARY) {
-                            items(s.jobs, key = { "job:" + it.vid }) { j -> JobRow(j) { vm.retry(j.vid) } }
+                            items(s.jobs, key = { "job:" + it.vid }) { j -> JobRow(j) { if (IgAudio.isId(j.vid)) host.onInstagram(j.vid) else vm.retry(j.vid) } }
                             items(s.tracks, key = { it.entry.vid }) { t ->
                                 TrackRow(t, deckOf(t.entry.vid), onTitle = { load(t.entry, host.idleDeck()) }, onA = { load(t.entry, "A") },
                                     onB = { load(t.entry, "B") }, onMore = { sheet = Sheet.Local(t.entry.vid) })
@@ -165,6 +169,7 @@ fun LoadScreen(host: LoadHost, deck: String, close: () -> Unit, vm: LoadViewMode
                         }
                         is Sheet.Cloud -> CloudSheet(sh.track, s.signedIn,
                             onCopy = { sheet = null; vm.fetch(sh.track) }, onLoad = { d -> sheet = null; fetchLoad(sh.track.vid, d) },
+                            onShare = { sheet = null; vm.shareLink(sh.track.vid, sh.track.title, null) },
                             onDelete = { sheet = null; prompt = Prompt.DeleteCloud(sh.track.vid, sh.track.title, null) })
                     }
                 }
@@ -272,7 +277,7 @@ private fun TrackRow(t: LocalTrack, onDeck: String?, onTitle: () -> Unit, onA: (
 @Composable
 private fun JobRow(j: Prep.Job, onRetry: () -> Unit) {
     val failed = j.stage == Prep.Stage.FAILED
-    RowFrame(if (failed) DJ.kill else DJ.muted, titled(j.vid, j.title, emptyList(), DJ.muted), null, "", j.status, lengthWidth = 150.dp) {
+    RowFrame(if (failed) DJ.kill else DJ.muted, titled(j.vid, j.title, emptyList(), DJ.muted), null, "", j.status, lengthWidth = if (failed) 320.dp else 150.dp) {
         if (failed) RowBtn("RETRY", width = 132.dp, fontSize = 10.sp, onClick = onRetry)
     }
 }
@@ -318,7 +323,7 @@ private fun RowFrame(bar: Color, title: AnnotatedString, onTitle: (() -> Unit)?,
 
 // ---- sheets ---------------------------------------------------------------------------------------------
 
-/** ⋯ on a library track: where to load it, its playlists, stems and the two deletes. */
+/** ⋯ on a library track: where to load it, its playlists, stems, a public link and the two deletes. */
 @Composable
 private fun TrackSheet(t: LocalTrack, onDeck: String?, s: UiState, vm: LoadViewModel, onLoad: (String) -> Unit, onClose: () -> Unit, onPrompt: (Prompt) -> Unit) {
     val e = t.entry
@@ -338,23 +343,25 @@ private fun TrackSheet(t: LocalTrack, onDeck: String?, s: UiState, vm: LoadViewM
         }
         Row(Modifier.padding(top = 12.dp).height(44.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (!e.stems) Act("SEPARATE STEMS", modifier = Modifier.weight(1f)) { onPrompt(vm.stemsKey()?.let { Prompt.Stems(e, it) } ?: Prompt.StemsKey(e)) }
+            if (inCloud && s.signedIn) Act("SHARE LINK", modifier = Modifier.weight(1f)) { vm.shareLink(e.vid, e.title, e); onClose() }
             Act("DELETE FROM PHONE", DJ.kill, DJ.killTint, DJ.kill, Modifier.weight(1f)) { onPrompt(Prompt.DeletePhone(e, inCloud)) }
             if (inCloud && s.signedIn) Act("DELETE FROM CLOUD", DJ.kill, DJ.killTint, DJ.kill, Modifier.weight(1f)) { onPrompt(Prompt.DeleteCloud(e.vid, e.title, e.file.name)) }
         }
     }
 }
 
-/** ⋯ on a cloud-only track: copy it, copy and load, or delete it from the cloud. */
+/** ⋯ on a cloud-only track: copy it, copy and load, share a public link, or delete it from the cloud. */
 @Composable
-private fun CloudSheet(c: CloudRepository.Track, signedIn: Boolean, onCopy: () -> Unit, onLoad: (String) -> Unit, onDelete: () -> Unit) =
+private fun CloudSheet(c: CloudRepository.Track, signedIn: Boolean, onCopy: () -> Unit, onLoad: (String) -> Unit, onShare: () -> Unit, onDelete: () -> Unit) =
     SheetColumn(DJ.border, c.title, "${source(c.vid)} · in the cloud · not on this phone") {
         Row(Modifier.height(44.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Act("COPY HERE", modifier = Modifier.weight(1f), onClick = onCopy)
             Act("COPY + LOAD A", DJ.deckA, DJ.deckATint, DJ.deckA, Modifier.weight(1f)) { onLoad("A") }
             Act("COPY + LOAD B", DJ.deckB, DJ.deckBTint, DJ.deckB, Modifier.weight(1f)) { onLoad("B") }
         }
-        if (signedIn) Row(Modifier.padding(top = 12.dp).height(44.dp)) {
-            Act("DELETE FROM CLOUD", DJ.kill, DJ.killTint, DJ.kill, Modifier.fillMaxWidth(0.5f), onClick = onDelete)
+        if (signedIn) Row(Modifier.padding(top = 12.dp).height(44.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Act("SHARE LINK", modifier = Modifier.weight(1f), onClick = onShare)
+            Act("DELETE FROM CLOUD", DJ.kill, DJ.killTint, DJ.kill, Modifier.weight(1f), onClick = onDelete)
         }
     }
 

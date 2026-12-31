@@ -1,6 +1,7 @@
 package com.prabhat.djmix.library
 
 import android.content.Context
+import com.prabhat.djmix.audio.PcmTrack
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -38,10 +39,10 @@ object Library {
     fun delete(ctx: Context, e: Entry) {
         e.file.delete()
         Stems.voxFile(dir(ctx), e.vid).delete(); Stems.instFile(dir(ctx), e.vid).delete()
-        File(ctx.cacheDir, "${e.vid}.vox.pcm").delete(); File(ctx.cacheDir, "${e.vid}.inst.pcm").delete()
+        PcmTrack.file(ctx, "${e.vid}.vox").delete(); PcmTrack.file(ctx, "${e.vid}.inst").delete()
         indexFile(ctx, e.vid).delete()
         TrackMeta.delete(ctx, e.vid)
-        File(ctx.cacheDir, "${e.vid}.pcm").delete()
+        PcmTrack.file(ctx, e.vid).delete()
     }
 
     fun add(ctx: Context, vid: String, title: String, durationMs: Long, audio: File): Entry {
